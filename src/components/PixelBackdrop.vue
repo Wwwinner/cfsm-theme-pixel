@@ -3,11 +3,11 @@ import PixelOutpost from '@/components/PixelOutpost.vue'
 import PixelValley from '@/components/PixelValley.vue'
 import PixelCloud from '@/components/PixelCloud.vue'
 import PixelFoliage from '@/components/PixelFoliage.vue'
-import { config } from '@/api/config'
+defineProps<{ animated: boolean }>()
 </script>
 
 <template>
-  <div class="pixel-backdrop" :class="{ 'is-static': !config.animatedBackground }" aria-hidden="true">
+  <div class="pixel-backdrop" :class="{ 'is-static': !animated }" aria-hidden="true">
     <svg class="sky" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" focusable="false" shape-rendering="crispEdges">
       <g transform="translate(570 224) scale(0.65)"><PixelCloud style="--cloud-delay: -8s" /></g>
       <g transform="translate(1184 218) scale(0.7)"><PixelCloud style="--cloud-delay: -16s; --cloud-duration: 32s" /></g>

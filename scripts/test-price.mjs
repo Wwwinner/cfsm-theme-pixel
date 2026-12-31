@@ -29,12 +29,12 @@ try {
   const originalFetch = globalThis.fetch
   try {
     // Existing settings lack the new option; retain public prices when enabled.
-    globalThis.fetch = async () => Response.json({ showPrice: true })
+    globalThis.fetch = async () => Response.json({ is_public: true, theme_options: { showPrice: true } })
     me.value = { authed: false }
     await loadConfig()
     assert.equal(showNodePrice.value, true)
 
-    globalThis.fetch = async () => Response.json({ showPrice: true, hidePriceForGuests: true })
+    globalThis.fetch = async () => Response.json({ is_public: true, theme_options: { showPrice: true, hidePriceForGuests: true } })
     await loadConfig()
     assert.equal(showNodePrice.value, false)
     me.value = { authed: true }

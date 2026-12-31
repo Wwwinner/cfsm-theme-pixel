@@ -1,7 +1,8 @@
 <script lang="ts">
 // Emitted as separate files, never inlined: the map in the bundle holds only
 // URLs, and a visitor fetches just the flags on the page.
-const FLAGS = import.meta.glob<string>('/node_modules/flag-icons/flags/4x3/[a-z][a-z].svg', {
+const FLAGS = import.meta.glob<string>('./[a-z][a-z].svg', {
+  base: '/node_modules/flag-icons/flags/4x3',
   query: '?no-inline',
   import: 'default',
   eager: true,

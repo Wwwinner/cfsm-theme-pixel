@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { api } from '@/api/client'
+import { computed, ref, shallowRef, watch } from 'vue'
+import { api, hubs } from '@/api/client'
+import { average, toHistory, type HistoryRow } from '@/api/cfsm'
+import { displayReading } from '@/api/ping'
+import PingRows from '@/components/PingRows.vue'
 import { config, showNodePrice } from '@/api/config'
 import { me } from '@/api/me'
-import { nodes } from '@/api/nodes'
+import { detailBase, detailReconnect, nodes, nodesError, pings, watchServers } from '@/api/nodes'
 import type { History } from '@/api/types'
 import NodeTags from '@/components/NodeTags.vue'
 import PixelBar from '@/components/PixelBar.vue'
@@ -11,62 +14,53 @@ import PixelChart from '@/components/PixelChart.vue'
 import PixelIcon from '@/components/PixelIcon.vue'
 import { probeOrder } from '@/lib/probes'
 import {
-  axisTop, bytes, clockFor, cpuName, cycle, expiresIn, fullClock, money, osName, pair, percent, rate, tickClock, timeTicks, trafficUsed, uptime, windows,
+  axisTop, bytes, clockFor, cpuName, cycle, expiresIn, fullClock, money, osName, pair, percent, rate, tickClock, timeTicks, trafficUsed, uptime,
 } from '@/lib/format'
 
-const props = defineProps<{ id: number }>()
+const props = defineProps<{ id: string }>()
+watchServers(() => props.id)
+const probes = computed(() => pings.value.get(props.id) ?? [])
 
 const node = computed(() => nodes.value?.find(n => n.id === props.id))
 const m = computed(() => (node.value?.online ? node.value.metrics : null))
 
-// Hubs before 1.3.2 send no `history_days` and kept a week.
-const ranges = computed(() => windows(me.value?.history_days ?? 7))
-/** The site's default window, or the longest offered below it when the hub keeps less. */
-function fit(wanted: number): number {
-  return ranges.value.filter(r => r.hours <= wanted).at(-1)?.hours ?? ranges.value[0]!.hours
-}
-const hours = ref(fit(Number(config.value.defaultRange) || 1))
-watch(ranges, (r) => { if (!r.some(x => x.hours === hours.value)) hours.value = fit(hours.value) })
-const metrics = shallowRef<History['metrics']>([])
-/** Seconds per point; an hour or more means the hub answered from its hourly rollups. */
-const step = ref(0)
-const ping = shallowRef<Pick<History, 'ping' | 'probes' | 'loss'>>({ ping: [], probes: {} })
+const ranges = computed(() => [0.167, 0.5, 1, 6, 12, 24, 48, 96, 168]
+  .filter(hours => hours <= 24 || hubs.get(detailBase.value)?.authorization)
+  .map(hours => ({ hours, label: hours < 1 ? Math.round(hours * 60) + 'M' : hours + 'H' })))
+const hours = ref(Math.min(Number(config.value.defaultRange), me.value?.authed ? 168 : 24))
+const history = shallowRef<History>({ metrics: [], ping: [], probes: {} })
+const metrics = computed(() => history.value.metrics)
 const loading = ref(false)
 const error = ref('')
 
-let controller: AbortController | undefined
-async function load() {
-  controller?.abort()
-  const ac = controller = new AbortController()
+const manualRefresh = ref(0)
+watch([detailBase, hours, detailReconnect, manualRefresh], async ([base, duration], previous, cleanup) => {
+  if (!base) return
+  if (!ranges.value.some(r => r.hours === duration)) {
+    hours.value = 24
+    return
+  }
+  if (previous[1] !== duration) history.value = { metrics: [], ping: [], probes: {} }
+  const controller = new AbortController()
+  const query = new URLSearchParams({ id: props.id, hours: String(duration) })
+  cleanup(() => {
+    controller.abort()
+    loading.value = false
+  })
   loading.value = true
-  const q = (series: string) => `/nodes/${props.id}/metrics?${new URLSearchParams({ hours: String(hours.value), points: '360', series })}`
   try {
-    const [a, b] = await Promise.all([api<History>(q('metrics'), ac.signal), api<History>(q('ping'), ac.signal)])
-    metrics.value = a.metrics ?? []
-    step.value = a.step ?? 0
-    ping.value = { ping: b.ping ?? [], probes: b.probes ?? {}, loss: b.loss }
+    const rows = await api<HistoryRow[]>('/history/all?' + query, controller.signal, {}, base)
+    if (controller.signal.aborted) return
+    history.value = toHistory(rows, hubs.get(base)!)
     error.value = ''
   }
   catch (e) {
-    if ((e as Error).name !== 'AbortError') error.value = (e as Error).message
+    if (!controller.signal.aborted) error.value = (e as Error).message
   }
   finally {
-    if (controller === ac) loading.value = false
+    if (!controller.signal.aborted) loading.value = false
   }
-}
-
-watch([() => props.id, hours], load, { immediate: true })
-// Hidden, the page neither reloads nor keeps a request open; shown again, it catches up at once.
-const timer = setInterval(() => { if (!document.hidden) void load() }, 60_000)
-const onVisible = () => document.hidden ? controller?.abort() : void load()
-document.addEventListener('visibilitychange', onVisible)
-onBeforeUnmount(() => {
-  clearInterval(timer)
-  controller?.abort()
-  document.removeEventListener('visibilitychange', onVisible)
-})
-
-// ---- charts ----
+}, { immediate: true })
 
 const times = computed(() => metrics.value.map(p => p.ts * 1000))
 const range = computed(() => {
@@ -80,7 +74,6 @@ const tickFormat = computed(() => tickClock(ticks.value, hours.value))
 /** Peaks are drawn only when the hub sends them; a maximum of the means is no peak. */
 const hasCpuMax = computed(() => metrics.value.some(p => p.cpu_max !== undefined))
 const hasNetMax = computed(() => metrics.value.some(p => p.net_rx_max !== undefined))
-/** Swap, connections and processes have history from hub 1.4.1; older hubs leave them out. */
 const hasSwap = computed(() => (node.value?.swap_total ?? 0) > 0 && metrics.value.some(p => p.swap_used !== undefined))
 const hasConns = computed(() => metrics.value.some(p => p.tcp !== undefined))
 const hasProcs = computed(() => metrics.value.some(p => p.procs !== undefined))
@@ -90,7 +83,7 @@ const cpuSeries = computed(() => [
   { name: 'CPU', color: '--green', values: metrics.value.map(p => p.cpu) },
   ...(hasCpuMax.value ? [{ name: '峰值', color: '--green', dim: true, values: metrics.value.map(p => p.cpu_max ?? p.cpu) }] : []),
 ])
-const cpuTop = computed(() => axisTop(Math.max(0, ...metrics.value.map(p => p.cpu_max ?? p.cpu)), 20, 10, 100))
+const cpuTop = computed(() => axisTop(Math.max(0, ...metrics.value.map(p => p.cpu_max ?? p.cpu ?? 0)), 20, 10, 100))
 
 const memSeries = computed(() => [
   { name: '内存', color: '--blue', values: metrics.value.map(p => p.mem_used) },
@@ -112,7 +105,7 @@ const netSeries = computed(() => [
     : []),
 ])
 const netTop = computed(() => axisTop(
-  Math.max(0, ...metrics.value.flatMap(p => [p.net_rx_max ?? p.net_rx, p.net_tx_max ?? p.net_tx])),
+  Math.max(0, ...metrics.value.flatMap(p => [p.net_rx_max ?? p.net_rx ?? 0, p.net_tx_max ?? p.net_tx ?? 0])),
   1024 * 16,
   1024,
 ))
@@ -141,48 +134,31 @@ function soloProbe(id: string) {
   const solo = all.every(x => x === id || hiddenProbes.value.has(x)) && !hiddenProbes.value.has(id)
   hiddenProbes.value = new Set(solo ? [] : all.filter(x => x !== id))
 }
-/** Every probe on one shared time axis; a probe missing at a timestamp is a gap. */
 const pingChart = computed(() => {
-  const probes = probeOrder(ping.value)
-  const stamps = [...new Set(ping.value.ping.map(p => p.ts))].sort((a, b) => a - b)
-  const index = new Map(stamps.map((t, i) => [t, i]))
-  // Colors follow the full probe list, so hiding one never recolors the rest.
-  const series = probes.map(([id, name], i) => {
-    const values: (number | null)[] = Array.from({ length: stamps.length }, () => null)
-    const lossValues: (number | null)[] = Array.from({ length: stamps.length }, () => null)
-    for (const p of ping.value.ping) {
-      if (String(p.task_id) !== id) continue
-      values[index.get(p.ts)!] = p.latency
-      // Missing bucket loss is unknown, even when its mean latency is available.
-      lossValues[index.get(p.ts)!] = typeof p.loss === 'number' && Number.isFinite(p.loss)
-        ? Math.min(100, Math.max(0, p.loss)) : null
-    }
-    const ok = values.filter((v): v is number => v !== null)
+  const series = probeOrder(history.value).map(([id, name], i) => {
+    const points = new Map(history.value.ping.filter(p => p.task_id === id).map(p => [p.ts, p]))
+    const latencies = metrics.value.map(p => points.get(p.ts)?.latency)
+    const losses = metrics.value.map(p => points.get(p.ts)?.loss)
     return {
-      id,
-      name,
-      color: PING_COLORS[i % PING_COLORS.length]!,
-      values,
-      lossValues,
-      avg: ok.length ? ok.reduce((a, b) => a + b, 0) / ok.length : null,
-      loss: ping.value.loss?.[id] ?? 0,
+      id, name, color: PING_COLORS[i % PING_COLORS.length]!,
+      values: latencies.map(v => v ?? null),
+      sampled: latencies.map(v => v !== undefined),
+      timeouts: latencies.map(v => v === null),
+      avg: average(latencies),
+      loss: average(losses),
+      losses,
     }
   })
   const shown = series.filter(s => !hiddenProbes.value.has(s.id))
-  const times = stamps.map(t => t * 1000)
-  const max = Math.max(0, ...shown.flatMap(s => s.values.filter((v): v is number => v !== null)))
-  return {
-    series,
-    shown,
-    times,
-    top: axisTop(max, 50),
-    ticks: times.length ? timeTicks(times[0]!, times.at(-1)!, 5) : [],
-  }
+  const max = Math.max(0, ...shown.flatMap(s => s.values.map(v => v ?? 0)))
+  return { series, shown, top: axisTop(max, 50), times: times.value, ticks: ticks.value }
 })
-const lossSeries = computed(() => pingChart.value.shown.map(s => ({
-  name: s.name, color: s.color, values: s.lossValues,
+const lossSeries = computed(() => pingChart.value.shown.filter(s => s.loss !== undefined).map(s => ({
+  name: s.name, color: s.color, values: s.losses.map(v => v ?? null),
+  sampled: s.losses.map(v => v !== undefined),
+  timeouts: s.losses.map(v => v === null),
 })))
-const hasLoss = computed(() => pingChart.value.series.some(s => s.lossValues.some(v => v !== null)))
+const hasLoss = computed(() => pingChart.value.series.some(s => s.loss !== undefined))
 const lossPercent = (v: number) => `${Number(v.toFixed(2))}%`
 const pingTickFormat = computed(() => tickClock(pingChart.value.ticks, hours.value))
 const ms = (v: number) => `${Math.round(v)}ms`
@@ -202,10 +178,12 @@ const facts = computed(() => {
     ['连接', m.value ? `TCP ${m.value.tcp} · UDP ${m.value.udp}` : '—'],
     ['进程', m.value ? String(m.value.procs) : '—'],
     ['在线', m.value ? uptime(m.value.uptime) : '离线'],
-    ['本月', `↓${bytes(n.month_rx)} ↑${bytes(n.month_tx)}${n.traffic_limit > 0 ? ` · ${pair(trafficUsed(n), n.traffic_limit)}` : ''}`],
-    ['累计', `↓${bytes(n.total_rx)} ↑${bytes(n.total_tx)}`],
-    ...(showNodePrice.value ? [['价格', n.price > 0 ? `${money(n.price, n.currency)} · ${cycle(n.billing_cycle)}` : '—']] : []),
-    ['到期', days.value === null ? '长期' : days.value < 0 ? `已过期 ${-days.value} 天` : [n.expires_at?.slice(0, 10), `剩 ${days.value} 天`].filter(Boolean).join(' · ')],
+    ...(n.showTraffic ? [
+      ['本月', `↓${bytes(n.month_rx)} ↑${bytes(n.month_tx)}${n.traffic_limit > 0 ? ` · ${pair(trafficUsed(n), n.traffic_limit)}` : ''}`],
+      ['累计', `↓${bytes(n.total_rx)} ↑${bytes(n.total_tx)}`],
+    ] : []),
+    ...(showNodePrice.value && (n.price > 0 || n.free) ? [['价格', n.free ? '免费' : `${money(n.price, n.currency)} · ${cycle(n.billing_cycle)}`]] : []),
+    ...(n.showExpiry && days.value !== null ? [['到期', days.value < 0 ? `已过期 ${-days.value} 天` : [n.expires_at?.slice(0, 10), `剩 ${days.value} 天`].join(' · ')]] : []),
     ['Agent', n.agent_version || '—'],
   ] as const
 })
@@ -215,13 +193,13 @@ const facts = computed(() => {
   <div class="detail">
     <RouterLink to="/" class="btn back"><PixelIcon name="back" :size="14" />返回</RouterLink>
 
-    <p v-if="!nodes" class="box skeleton ghost" />
-    <p v-else-if="!node" class="empty">
+    <p v-if="!nodes && !nodesError" class="box skeleton ghost" />
+    <p v-else-if="!node && !nodesError" class="empty">
       <span class="display">404</span>
       <span>节点不存在或未公开</span>
     </p>
 
-    <template v-else>
+    <template v-else-if="node">
       <section class="head box">
         <div class="title">
           <i class="dot" :class="{ on: node.online }" />
@@ -252,12 +230,12 @@ const facts = computed(() => {
             <PixelBar :value="percent(m?.disk_used ?? 0, node.disk_total)" :cells="20" />
             <span class="num">{{ pair(m?.disk_used ?? 0, node.disk_total) }}</span>
           </div>
-          <div v-if="node.traffic_limit > 0" class="meter" :title="`本月 ↓${bytes(node.month_rx)} ↑${bytes(node.month_tx)}`">
+          <div v-if="node.showTraffic && node.traffic_limit > 0" class="meter" :title="`本月 ↓${bytes(node.month_rx)} ↑${bytes(node.month_tx)}`">
             <span class="display">NET</span>
             <PixelBar :value="percent(trafficUsed(node), node.traffic_limit)" :cells="20" color="var(--purple)" />
             <span class="num">{{ pair(trafficUsed(node), node.traffic_limit) }}</span>
           </div>
-          <div v-else class="meter net">
+          <div v-else-if="node.showTraffic" class="meter net">
             <span class="display">NET</span>
             <span class="num muted">本月 ↓{{ bytes(node.month_rx) }} ↑{{ bytes(node.month_tx) }}</span>
           </div>
@@ -268,6 +246,7 @@ const facts = computed(() => {
               <PixelIcon name="up" :size="12" class="tx" />{{ rate(m?.net_tx ?? 0) }}
             </span>
           </div>
+          <PingRows v-if="config.showPing && probes.length" :probes="probes" />
         </div>
 
         <dl class="facts">
@@ -285,9 +264,9 @@ const facts = computed(() => {
         >
           {{ r.label }}
         </button>
+        <button class="btn" :disabled="loading || !detailBase" @click="manualRefresh++">刷新历史</button>
         <span v-if="loading" class="muted display">LOADING…</span>
         <span v-else-if="error" class="err">{{ error }}</span>
-        <span v-else-if="hours > 168 && step" class="muted">小时汇总 · 每点 {{ step % 3600 ? `${Math.round(step / 60)} 分钟` : `${step / 3600} 小时` }}</span>
       </div>
 
       <div class="charts">
@@ -334,7 +313,8 @@ const facts = computed(() => {
               >
                 <i :style="{ background: `var(${s.color})` }" />
                 <span>{{ s.name }}</span>
-                <span class="muted num">{{ s.avg === null ? '—' : ms(s.avg) }} · 丢包 {{ s.loss > 0 && s.loss < 1 ? '<1' : Math.round(s.loss) }}%</span>
+                <span v-if="s.avg !== undefined" class="muted num">{{ displayReading(s.avg, 'ms') }}</span>
+                <span v-if="s.loss !== undefined" class="muted num">丢包 {{ displayReading(s.loss, '%') }}</span>
               </button>
             </li>
           </ul>
@@ -343,18 +323,16 @@ const facts = computed(() => {
             :x-format="xFormat" :tick-format="pingTickFormat" :ticks="pingChart.ticks" :fill="false" :height="200"
           />
         </section>
-        <section v-if="pingChart.series.length" class="box panel wide">
+        <section v-if="hasLoss" class="box panel wide">
           <h2>丢包率</h2>
           <p class="muted">与 PING 共用线路筛选 · 每个采样时段的丢包百分比</p>
           <PixelChart
-            v-if="hasLoss"
             :times="pingChart.times" :series="lossSeries" :top="100" :format="lossPercent"
             :x-format="xFormat" :tick-format="pingTickFormat" :ticks="pingChart.ticks" :fill="false" :height="200"
           />
-          <p v-else class="muted">暂无丢包率历史数据</p>
         </section>
       </div>
-      <p v-if="!metrics.length && !loading" class="muted hint">该时间范围内没有历史数据（{{ fullClock(range.from) }} 起）</p>
+      <p v-if="!metrics.length && !loading && !error" class="muted hint">该时间范围内没有历史数据（{{ fullClock(range.from) }} 起）</p>
     </template>
   </div>
 </template>

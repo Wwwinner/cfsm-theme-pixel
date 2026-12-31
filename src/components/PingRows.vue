@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { latencyColor, type Probe } from '@/api/ping'
+import { displayReading, latencyColor, type Probe } from '@/api/ping'
 
 const props = defineProps<{ probes: Probe[] }>()
 const hovered = shallowRef<{ id: string, index: number, x: number, y: number } | null>(null)
@@ -10,7 +10,9 @@ const sample = computed(() => {
   const h = hovered.value
   const probe = h && props.probes.find(p => p.id === h.id)
   if (!h || !probe || h.index >= probe.recent.length) return null
-  return { name: probe.name, value: probe.recent[h.index]! }
+  const point = probe.recent[h.index]!
+  if (point.latency === undefined && point.loss === undefined) return null
+  return { name: probe.name, ...point }
 })
 
 async function showSample(event: PointerEvent, id: string, index: number) {
@@ -39,17 +41,20 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
 })
 
-const ms = (v: number | null) => (v === null ? '超时' : `${Math.round(v)}ms`)
-const loss = (v: number) => (v > 0 && v < 1 ? '<1%' : `${Math.round(v)}%`)
+function summary(p: Probe) {
+  return [p.name, p.avg !== undefined && '平均 ' + displayReading(p.avg, 'ms'),
+    p.avgLoss !== undefined && '窗口丢包 ' + displayReading(p.avgLoss, '%')].filter(Boolean).join(' · ')
+}
 /** Bar height in 2px steps, capped at 300 ms so one slow route does not flatten the rest. */
 const height = (v: number | null) => (v === null ? 100 : Math.max(17, Math.min(100, Math.ceil((v / 300) * 6) * (100 / 6))))
 </script>
 
 <template>
   <div class="ping">
-    <div v-for="p in probes" :key="p.id" class="row" :title="`${p.name} · 平均 ${ms(p.avg)} · 1 小时丢包 ${loss(p.loss)}`">
+    <div v-for="p in probes" :key="p.id" class="row" :title="summary(p)">
       <span class="name">{{ p.name }}</span>
       <span class="strip" :class="{ inspecting: hovered?.id === p.id }" title="" aria-hidden="true" @pointerleave="hideTip">
+        <span v-for="slot in p.recent.length ? 24 - p.recent.length : 0" :key="'gap' + slot" class="sample" @pointerenter="hideTip" />
         <span
           v-for="(v, i) in p.recent"
           :key="i" class="sample"
@@ -57,11 +62,11 @@ const height = (v: number | null) => (v === null ? 100 : Math.max(17, Math.min(1
           @pointerenter="showSample($event, p.id, i)"
           @pointermove="showSample($event, p.id, i)"
         >
-          <i :style="{ height: `${height(v)}%`, background: latencyColor(v) }" />
+          <i v-if="v.latency !== undefined" :style="{ height: `${height(v.latency)}%`, background: latencyColor(v.latency) }" />
         </span>
       </span>
-      <span class="ms num" :style="{ color: latencyColor(p.latest) }">{{ ms(p.latest) }}</span>
-      <span class="loss num" :class="{ bad: p.loss >= 5 }">{{ loss(p.loss) }}</span>
+      <span v-if="p.latest !== undefined" class="ms num" :style="{ color: latencyColor(p.latest) }">{{ displayReading(p.latest, 'ms') }}</span>
+      <span v-if="p.loss !== undefined" class="loss num" :class="{ bad: p.loss === null || p.loss >= 5 }">{{ displayReading(p.loss, '%') }}</span>
     </div>
   </div>
   <Teleport to="body">
@@ -70,7 +75,9 @@ const height = (v: number | null) => (v === null ? 100 : Math.max(17, Math.min(1
       :style="{ left: `${position.left}px`, top: `${position.top}px` }"
     >
       <span class="tip-name">{{ sample.name }}</span>
-      <span class="num" :style="{ color: latencyColor(sample.value) }">{{ ms(sample.value) }}</span>
+      <span>{{ new Date(sample.ts).toLocaleTimeString() }}</span>
+      <span v-if="sample.latency !== undefined" class="num" :style="{ color: latencyColor(sample.latency) }">{{ displayReading(sample.latency, 'ms') }}</span>
+      <span v-if="sample.loss !== undefined">丢包 {{ displayReading(sample.loss, '%') }}</span>
     </div>
   </Teleport>
 </template>
@@ -83,7 +90,7 @@ const height = (v: number | null) => (v === null ? 100 : Math.max(17, Math.min(1
 
 .row {
   display: grid;
-  grid-template-columns: minmax(0, 64px) minmax(0, 1fr) 42px 32px;
+  grid-template-columns: minmax(0, 64px) minmax(0, 1fr) 46px 48px;
   align-items: center;
   gap: 8px;
 }
@@ -185,6 +192,7 @@ const height = (v: number | null) => (v === null ? 100 : Math.max(17, Math.min(1
 }
 
 .loss {
+  grid-column: 4;
   color: var(--muted);
 }
 

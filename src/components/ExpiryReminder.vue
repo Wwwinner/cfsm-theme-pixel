@@ -38,7 +38,7 @@ watch([() => props.group, () => reminders.value.days, visible], () => {
       </div>
       <ul v-if="section.entries.length" v-show="section.show" :id="section.id" class="expiry-nodes" :aria-label="section.label">
         <li v-for="entry in section.entries" :key="entry.node.id">
-          <RouterLink :to="`/node/${entry.node.id}`" class="expiry-node">
+          <RouterLink :to="`/server/${entry.node.id}`" class="expiry-node">
             <span class="expiry-node-heading"><span class="expiry-node-name">{{ entry.node.name }}</span><span aria-hidden="true">›</span></span>
             <span class="expiry-node-footer">
               <span class="expiry-badge" :class="{ urgent: entry.days === 0, expired: entry.days < 0 }">

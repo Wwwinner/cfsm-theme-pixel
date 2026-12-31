@@ -20,7 +20,10 @@ export type Metrics = {
 }
 
 export type Node = {
-  id: number
+  id: string
+  showTraffic: boolean
+  showExpiry: boolean
+  free: boolean
   name: string
   sort: number
   /** Empty when ungrouped; absent on hubs predating groups. */
@@ -58,9 +61,6 @@ export type Node = {
   month_tx: number
   /** This period's usage as the plan meters it. Absent on older hubs. */
   month_used?: number
-  month_start: string
-  day_rx: number
-  day_tx: number
   /** The operator's one line for visitors, up to 100 characters. Hub 1.3.2+. */
   public_remark?: string
   /**
@@ -72,20 +72,18 @@ export type Node = {
 
 export type Me = {
   authed: boolean
-  github: boolean
+  version: string
   site_name: string
   public_page: boolean
-  /** Days of history the hub keeps. Hub 1.3.2+; older hubs kept 7. */
-  history_days?: number
 }
 
 export type MetricPoint = {
   ts: number
-  cpu: number
-  mem_used: number
-  disk_used: number
-  net_rx: number
-  net_tx: number
+  cpu: number | null
+  mem_used: number | null
+  disk_used: number | null
+  net_rx: number | null
+  net_tx: number | null
   /** Highest CPU within the bucket. Hub 1.3.2+. */
   cpu_max?: number
   /** Highest rate measured within the bucket, never below its mean. Hub 1.3.1+. */
@@ -105,7 +103,6 @@ export type History = {
   step?: number
   metrics: MetricPoint[]
   /** Probe by probe in the operator's order, each probe's samples oldest first. */
-  ping: { ts: number, task_id: number, latency: number | null, loss?: number }[]
+  ping: { ts: number, task_id: string, latency?: number | null, loss?: number | null }[]
   probes: Record<string, string>
-  loss?: Record<string, number>
 }

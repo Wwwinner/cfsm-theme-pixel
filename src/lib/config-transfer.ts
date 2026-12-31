@@ -1,26 +1,22 @@
-import { api } from '../api/client'
-import { configDefaults, configFields, fits, type SiteConfig } from '../api/config'
+import { api, jwt, primary } from '../api/client'
+import { configFields, fits, resolvedConfig, siteOptions, type SiteConfig } from '../api/config'
+import type { Config } from '../api/cfsm'
 import { me } from '../api/me'
 import manifest from '../../theme.json'
 
 export const CONFIG_FILE_LIMIT = 256 * 1024
 const FORMAT = 'monitor-theme-config'
-const path = `/themes/${manifest.short}/config`
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-export function resolvedConfig(saved: Record<string, unknown>): SiteConfig {
-  return { ...configDefaults, ...Object.fromEntries(configFields
-    .filter(f => Object.hasOwn(saved, f.key) && fits(f, saved[f.key]))
-    .map(f => [f.key, saved[f.key]])) }
-}
+export { resolvedConfig }
 
 /** Unlike startup loading, a backup must fail if the saved settings cannot be read. */
 export async function readThemeSettings(): Promise<Record<string, unknown>> {
   if (me.value?.authed !== true) throw new Error('请先登录管理员账号')
-  const saved: unknown = await api(path, undefined, { cache: 'no-store' })
-  if (!isObject(saved)) throw new Error('主题配置响应无效，请重试')
-  return saved
+  const site = await api<Config>('/config')
+  if (!isObject(site.theme_options)) throw new Error('主题配置响应无效，请重试')
+  return siteOptions(site)
 }
 
 export function exportThemeSettings(saved: Record<string, unknown>): string {
@@ -55,18 +51,12 @@ export function importThemeSettings(text: string): { values: SiteConfig, ignored
 
 export async function saveThemeSettings(values: SiteConfig): Promise<void> {
   if (me.value?.authed !== true) throw new Error('请先登录管理员账号')
-  if (configFields.some(f => !fits(f, values[f.key as keyof SiteConfig]))) throw new Error('配置值无效，请重新导入')
+  if (!jwt(primary)) throw new Error('请先登录管理员账号')
   // Read again: preserve settings from newer theme versions and never write after a failed read.
   const latest = await readThemeSettings()
-  const next = { ...latest }
-  for (const field of configFields) {
-    const value = values[field.key as keyof SiteConfig]
-    if (value === field.default) delete next[field.key]
-    else next[field.key] = value
-  }
-  const body = JSON.stringify(next)
+  const body = JSON.stringify({ theme_options: { ...latest, ...values } })
   if (new TextEncoder().encode(body).length > 64 * 1024) throw new Error('配置超过 64 KiB，请缩短公告或 Logo 地址后重试')
-  await api<void>(path, undefined, { method: 'PUT', body, headers: { 'content-type': 'application/json' } })
+  await api('/theme_options', undefined, { method: 'POST', body, headers: { 'content-type': 'application/json' } })
 }
 
 export const settingLabels = Object.fromEntries(manifest.config

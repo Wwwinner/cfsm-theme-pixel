@@ -52,12 +52,12 @@ try {
     assert.throws(() => importThemeSettings(JSON.stringify(backup)))
   }
   for (const saved of [{}, { expiryReminderDays: 0 }, { expiryReminderDays: 14 }, { expiryReminderDays: -1 }]) {
-    globalThis.fetch = async () => Response.json(saved)
+    globalThis.fetch = async () => Response.json({ is_public: true, theme_options: saved })
     await loadConfig()
     assert.equal(config.value.expiryReminderDays, saved.expiryReminderDays >= 0 ? saved.expiryReminderDays : 7)
   }
 
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: {} }, { path: '/node/:id', component: {} }] })
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: {} }, { path: '/server/:id', component: {} }] })
   await router.push('/')
   await router.isReady()
   const render = list => renderToString(createSSRApp(ExpiryReminder, { nodes: list, group: null }).use(router))
@@ -71,8 +71,8 @@ try {
   assert.ok(html.includes('今天到期'))
   assert.ok(html.includes('剩余 2 天'))
   assert.ok(html.includes('查看全部 4 台'))
-  assert.ok(html.includes('href="/node/2"'))
-  assert.ok(!html.includes('href="/node/1"'), 'Only the first three upcoming nodes render initially')
+  assert.ok(html.includes('href="/server/2"'))
+  assert.ok(!html.includes('href="/server/1"'), 'Only the first three upcoming nodes render initially')
   assert.match(html, /id="expired-nodes"[^>]*style="display:none;"/)
   assert.ok(html.includes('已到期 1 台'))
   const expiredOnly = await render([node(1, -1)])

@@ -1,5 +1,7 @@
 import { computed, shallowRef } from 'vue'
 import { me } from './me'
+import { bases, challenge, fetchConfig, hubs, primary } from './client'
+import type { Config } from './cfsm'
 import manifest from '../../theme.json'
 
 type Field = { key?: string, type: string, default?: unknown, options?: { value: string }[], min?: number, max?: number }
@@ -19,7 +21,7 @@ export type SiteConfig = {
   showPing: boolean
   pingProbes: number
   pingNames: string
-  defaultRange: '1' | '6' | '24' | '168' | '720' | '2160'
+  defaultRange: '0.167' | '0.5' | '1' | '6' | '12' | '24' | '48' | '96' | '168'
 }
 
 export const configFields = (manifest.config as Field[]).filter((f): f is Field & { key: string } => f.type !== 'title' && !!f.key)
@@ -38,23 +40,33 @@ export function fits(field: Field, value: unknown): boolean {
 }
 
 export const config = shallowRef<SiteConfig>({ ...configDefaults })
+export const rebuilding = shallowRef(false)
 
 /** The master switch applies to cards and details, including signed-in users. */
 export const showNodePrice = computed(() => config.value.showPrice &&
   (!config.value.hidePriceForGuests || me.value?.authed === true))
 
-/** Anonymous visitors, older hubs and unreachable hubs all render the defaults. */
-export async function loadConfig(): Promise<SiteConfig> {
+export function resolvedConfig(saved: Record<string, unknown>): SiteConfig {
+  const valid = configFields.filter(f => Object.hasOwn(saved, f.key) && fits(f, saved[f.key]))
+  return { ...configDefaults, ...Object.fromEntries(valid.map(f => [f.key, saved[f.key]])) }
+}
+
+export function siteOptions(site: Config) {
+  return { defaultTheme: site.preferred_theme, ...site.theme_options }
+}
+
+export async function loadConfig(token?: string): Promise<SiteConfig> {
+  rebuilding.value = true
+  me.value = null
+  const pending = challenge.value
   try {
-    const res = await fetch(`/api/themes/${manifest.short}/config`, { credentials: 'same-origin', cache: 'no-store' })
-    if (res.ok) {
-      const saved = await res.json() as Record<string, unknown>
-      if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
-        const valid = configFields.filter(f => Object.hasOwn(saved, f.key) && fits(f, saved[f.key]))
-        config.value = { ...configDefaults, ...Object.fromEntries(valid.map(f => [f.key, saved[f.key]])) }
-      }
-    }
+    for (const base of bases) await fetchConfig(base, base === pending?.base ? token : undefined)
+    const site = hubs.get(primary)!
+    config.value = resolvedConfig(siteOptions(site))
+    me.value = { authed: site.authorization, site_name: site.site_title, version: site.version,
+      public_page: site.is_public === true || site.is_public === 'true' }
+    challenge.value = undefined
+    return config.value
   }
-  catch { /* defaults */ }
-  return config.value
+  finally { rebuilding.value = false }
 }

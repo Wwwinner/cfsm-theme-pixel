@@ -1,13 +1,23 @@
-import { ref, shallowRef } from 'vue'
-import { api, ApiError } from './client'
+import { computed, ref, shallowRef, watch } from 'vue'
+import { api, ApiError, bases, hubs, socketUrl } from './client'
+import {
+  isOnline, mergeSnapshot, mergeUpdates, toNode, toProbes,
+  type Detail, type LiveSamples, type Settings, type Snapshot, type Update,
+} from './cfsm'
+import type { Probe } from './ping'
 import type { Node } from './types'
 
 /** Live node list, shared by every view. */
 export const nodes = shallowRef<Node[] | null>(null)
 export const nodesError = ref('')
-/** Set when the hub answers 401: the status page was closed while this tab was open. */
-export const nodesClosed = ref(false)
-export const live = ref(false)
+export const pings = shallowRef(new Map<string, Probe[]>())
+export const detailBase = ref('')
+export const detailReconnect = ref(0)
+export const paused = ref(false)
+export const visible = ref(!document.hidden)
+document.addEventListener('visibilitychange', () => { visible.value = !document.hidden })
+const connected = ref(new Set<string>())
+export const live = computed(() => connected.value.size > 0)
 
 /**
  * Throughput per push, for the whole fleet (null) and each group ("" is
@@ -34,132 +44,179 @@ function sample(list: Node[]) {
   speedHistory.value = next
 }
 
-const METRIC_FIELDS = ['uptime', 'cpu', 'mem_total', 'mem_used', 'swap_total', 'swap_used', 'disk_total', 'disk_used',
-  'net_rx', 'net_tx', 'total_rx', 'total_tx', 'month_rx', 'month_tx', 'tcp', 'udp', 'procs'] as const
+const owners = new Map<string, string>()
+const settings = new Map<string, Settings>()
 
-/** A malformed report must not take every other node off the page. */
-function safeNodes(list: Node[]): Node[] {
-  const ok = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0
-  return list.map((node) => {
-    const m = node.metrics
-    return !m || (METRIC_FIELDS.every(k => ok(m[k])) && Array.isArray(m.load) && m.load.length === 3 && m.load.every(ok))
-      ? node
-      : { ...node, metrics: null }
-  })
-}
+export function watchServers(serverId: () => string | undefined) {
+  watch(serverId, () => {
+    nodes.value = null
+    nodesError.value = ''
+    detailBase.value = ''
+    pings.value = new Map()
+  }, { flush: 'sync', immediate: true })
 
-function receive(list: unknown) {
-  if (!Array.isArray(list)) return
-  const safe = safeNodes(list as Node[]).sort((a, b) => a.sort - b.sort || a.id - b.id)
-  sample(safe)
-  nodes.value = safe
-  nodesError.value = ''
-  nodesClosed.value = false
-}
+  watch([serverId, visible, paused], ([id, active, stopped], _, cleanup) => {
+    if (!active || stopped) return
+    const controller = new AbortController()
+    const signal = controller.signal
+    cleanup(() => controller.abort())
+    const snapshots = new Map<string, Snapshot>()
+    const errors = new Map<string, string>()
+    const expiryCheck = window.setInterval(() => {
+      const now = Date.now()
+      const list = nodes.value
+      if (!list) return
+      const expired = (n: Node) => n.online && !isOnline(n.last_seen * 1000, now, n.online)
+      if (list.some(expired)) nodes.value = list.map(n => expired(n) ? { ...n, online: false } : n)
+    }, 20_000)
+    signal.addEventListener('abort', () => {
+      window.clearInterval(expiryCheck)
+      if (id) detailBase.value = ''
+    })
 
-let started = false
+    function publish() {
+      const list: Node[] = []
+      const routes = new Map<string, Probe[]>()
+      for (const base of bases) {
+        const state = snapshots.get(base)
+        if (!state) continue
+        const names = { ...hubs.get(base), ...state.sysConfig }
+        for (const s of state.servers) {
+          owners.set(s.id, base)
+          list.push(toNode(s, state.sysConfig))
+          routes.set(s.id, toProbes(s, names, state.sysConfig.show_three_net_details === true))
+        }
+      }
+      if (!id) sample(list)
+      nodes.value = list
+      pings.value = routes
+    }
 
-/** Failures in a row before the error shows: a phone back from the background often has no network for a second or two. */
-const FAILURE_LIMIT = 3
-
-/** `?gzip` frames are compressed binary (hub 1.4.0+); signed-in views and older hubs still send text. */
-const GZIP = typeof DecompressionStream === 'function'
-
-async function frameText(data: unknown): Promise<string> {
-  if (typeof data === 'string') return data
-  const stream = new Blob([data as ArrayBuffer]).stream().pipeThrough(new DecompressionStream('gzip'))
-  return new Response(stream).text()
-}
-
-/**
- * Uses the WebSocket the hub pushes every two seconds, polling while it is
- * down. A hub already holding its 1000 anonymous streams answers the handshake
- * with 503, so retries back off to a minute while the poll carries the page.
- * A hidden page holds neither: phones cut its connections silently, so it
- * drops them and starts afresh when shown again.
- */
-export function startNodes() {
-  if (started) return
-  started = true
-  let socket: WebSocket | null = null
-  let poll: ReturnType<typeof setInterval> | null = null
-  let retry: ReturnType<typeof setTimeout> | null = null
-  let backoff = 5000
-  let controller: AbortController | undefined
-  let failures = 0
-  let updated = 0
-  let resumed = 0
-
-  const fetchOnce = () => {
-    controller?.abort()
-    const ac = controller = new AbortController()
-    return api<{ nodes: Node[] }>('/nodes', ac.signal)
-      .then((d) => { failures = 0; updated = Date.now(); receive(d.nodes) })
-      .catch((e: Error) => {
-        if (e.name === 'AbortError') return
-        if (e instanceof ApiError && e.status === 401) nodesClosed.value = true
-        if (++failures >= FAILURE_LIMIT || !nodes.value) nodesError.value = e.message
+    function start(candidates: string[]) {
+      const pending: LiveSamples = new Map()
+      let candidate = 0
+      let base = candidates[candidate]!
+      let socket: WebSocket | undefined
+      let deadline: number | undefined
+      let handshake: number | undefined
+      let nextAttempt = 0
+      let socketDelay = 5000
+      let restDelay = 5000
+      let timer: number
+      let opened = false
+      let refreshed = 0
+      const ids = () => snapshots.get(base)!.servers.map(s => s.id)
+      function sendSubscription() {
+        if (socket?.readyState === WebSocket.OPEN)
+          socket.send(JSON.stringify({ type: 'subscribe', scope: id ?? 'all', ids: ids() }))
+      }
+      function connect() {
+        const ws = new WebSocket(socketUrl(base, id))
+        socket = ws
+        handshake = window.setTimeout(() => ws.close(), 15_000)
+        ws.onopen = () => {
+          window.clearTimeout(handshake)
+          connected.value.add(base)
+          sendSubscription()
+          if (id && opened) detailReconnect.value++
+          opened = true
+          const timeout = hubs.get(base)!.frontend_ws_timeout_minutes
+          if (timeout > 0) deadline = window.setTimeout(() => { paused.value = true }, timeout * 60_000)
+        }
+        ws.onmessage = event => {
+          const msg = JSON.parse(event.data) as { type: string, updates: Update[] }
+          if (msg.type === 'ping') ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }))
+          if (msg.type !== 'batchUpdate') return
+          socketDelay = 5000
+          const state = snapshots.get(base)!
+          state.servers = mergeUpdates(state.servers, msg.updates, pending)
+          publish()
+        }
+        ws.onclose = () => {
+          window.clearTimeout(handshake)
+          connected.value.delete(base)
+          window.clearTimeout(deadline)
+          socket = undefined
+          nextAttempt = Date.now() + socketDelay
+          socketDelay = Math.min(60_000, socketDelay * 2)
+        }
+      }
+      async function refresh() {
+        if (connected.value.has(base) && Date.now() - refreshed < 300_000) {
+          timer = window.setTimeout(refresh, 5000)
+          return
+        }
+        try {
+          const state = await snapshot(base, id, signal)
+          if (signal.aborted) return
+          const previous = snapshots.has(base) ? ids().join() : ''
+          state.servers = mergeSnapshot(state, pending)
+          snapshots.set(base, state)
+          if (id) detailBase.value = base
+          errors.delete(base)
+          nodesError.value = [...errors.values()].join(' · ')
+          publish()
+          refreshed = Date.now()
+          restDelay = 5000
+          if (!socket && Date.now() >= nextAttempt) connect()
+          if (!id && previous !== ids().join()) sendSubscription()
+        }
+        catch (error) {
+          if (signal.aborted) return
+          if (error instanceof ApiError && error.status === 404 && !snapshots.has(base) && candidate + 1 < candidates.length) {
+            errors.delete(base)
+            base = candidates[++candidate]!
+            void refresh()
+            return
+          }
+          errors.set(base, (error as Error).message)
+          nodesError.value = [...errors.values()].join(' · ')
+          if (error instanceof ApiError && [401, 403].includes(error.status)) {
+            nodes.value = null
+            controller.abort()
+            return
+          }
+          if (error instanceof ApiError && error.status < 500 && ![408, 429].includes(error.status)) return
+          timer = window.setTimeout(refresh, restDelay)
+          restDelay = Math.min(60_000, restDelay * 2)
+          return
+        }
+        timer = window.setTimeout(refresh, 5000)
+      }
+      signal.addEventListener('abort', () => {
+        window.clearTimeout(timer)
+        window.clearTimeout(handshake)
+        window.clearTimeout(deadline)
+        connected.value.delete(base)
+        if (!socket) return
+        socket.onclose = socket.onmessage = socket.onopen = null
+        socket.close()
       })
-  }
-
-  const startPoll = () => { poll ??= setInterval(fetchOnce, 5000) }
-  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws${GZIP ? '?gzip' : ''}`
-
-  // A hub restart closes every stream; without reconnecting the page would
-  // stay on the slower poll for the rest of its life.
-  const connect = () => {
-    retry = null
-    let ws: WebSocket
-    try { ws = socket = new WebSocket(url) }
-    catch { startPoll(); return }
-    ws.binaryType = 'arraybuffer'
-    ws.onopen = () => { backoff = 5000 }
-    ws.onmessage = async (event) => {
-      try { receive(JSON.parse(await frameText(event.data)).nodes) }
-      catch { return }
-      if (socket !== ws) return
-      failures = 0
-      updated = Date.now()
-      live.value = true
-      if (poll) { clearInterval(poll); poll = null }
+      void refresh()
     }
-    ws.onerror = () => ws.close()
-    ws.onclose = () => {
-      if (socket !== ws) return
-      socket = null
-      live.value = false
-      startPoll()
-      retry = setTimeout(connect, backoff)
-      backoff = Math.min(backoff * 2, 60_000)
+    if (id) {
+      const owner = owners.get(id)
+      start(owner ? [owner] : bases)
+      return
     }
+    for (const base of bases) start([base])
+  }, { immediate: true })
+}
+
+async function snapshot(base: string, id: string | undefined, signal: AbortSignal): Promise<Snapshot> {
+  if (!id) {
+    const data = await api<Snapshot>('/servers', signal, {}, base)
+    data.sysConfig ??= {}
+    settings.set(base, data.sysConfig)
+    return data
   }
-
-  const pause = () => {
-    controller?.abort()
-    if (poll) { clearInterval(poll); poll = null }
-    if (retry) { clearTimeout(retry); retry = null }
-    const ws = socket
-    socket = null
-    ws?.close()
-    live.value = false
-    failures = 0
+  const { latestReportUpdates, ...server } = await api<Detail>(
+    '/server?' + new URLSearchParams({ id }), signal, {}, base,
+  )
+  // Only the list endpoint supplies the site's display permissions.
+  if (!settings.has(base)) {
+    const list = await api<Snapshot>('/servers', signal, {}, base)
+    settings.set(base, list.sysConfig ?? {})
   }
-
-  const resume = () => {
-    pause()
-    resumed = Date.now()
-    backoff = 5000
-    void fetchOnce()
-    connect()
-  }
-
-  document.addEventListener('visibilitychange', () => document.hidden ? pause() : resume())
-  // A home-screen web app on iOS may wake without visibilitychange, or late:
-  // data older than two poll intervals on a visible page means it just woke.
-  const wake = () => { if (!document.hidden && Date.now() - Math.max(updated, resumed) > 10_000) resume() }
-  window.addEventListener('pageshow', wake)
-  window.addEventListener('focus', wake)
-
-  void fetchOnce()
-  connect()
+  return { servers: [server], latestReportUpdates, sysConfig: settings.get(base)! }
 }

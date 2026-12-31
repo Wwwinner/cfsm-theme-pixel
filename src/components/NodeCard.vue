@@ -23,7 +23,7 @@ const runtime = computed(() => m.value ? runtimeProgress(m.value.uptime) : null)
 </script>
 
 <template>
-  <RouterLink :to="`/node/${node.id}`" class="card box" :class="{ off: !node.online }">
+  <RouterLink :to="`/server/${node.id}`" class="card box" :class="{ off: !node.online }">
     <header>
       <PixelOsLogo :os="node.os" :online="node.online" />
       <h3 :title="node.name">{{ node.name }}</h3>
@@ -61,7 +61,7 @@ const runtime = computed(() => m.value ? runtimeProgress(m.value.uptime) : null)
       <PixelBar :value="percent(used, node.traffic_limit)" :cells="10" color="var(--purple)" />
       <span class="v num">{{ pair(used, node.traffic_limit) }}</span>
     </div>
-    <div v-else class="meta muted num">本月 ↓{{ bytes(node.month_rx) }} ↑{{ bytes(node.month_tx) }}</div>
+    <div v-else-if="node.showTraffic" class="meta muted num">本月 ↓{{ bytes(node.month_rx) }} ↑{{ bytes(node.month_tx) }}</div>
 
     <template v-if="m">
       <div class="net num">
@@ -90,6 +90,7 @@ const runtime = computed(() => m.value ? runtimeProgress(m.value.uptime) : null)
 
     <footer class="muted">
       <span class="grow" />
+      <span v-if="showPrice && node.free">免费</span>
       <span v-if="showPrice && node.price > 0" class="num">{{ money(node.price, node.currency) }} · {{ cycle(node.billing_cycle) }}</span>
       <span
         v-if="days !== null" class="badge"

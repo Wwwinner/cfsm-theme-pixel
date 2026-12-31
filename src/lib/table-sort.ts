@@ -7,7 +7,7 @@ export type SortDirection = 'ascending' | 'descending'
 
 const names = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
 
-function value(n: Node, key: SortKey, pings?: Map<number, Probe[]>): string | number | null {
+function value(n: Node, key: SortKey, pings?: Map<string, Probe[]>): string | number | null {
   if (key === 'name') return n.name
   if (key === 'month') return trafficUsed(n)
   const m = n.online ? n.metrics : null
@@ -27,7 +27,7 @@ function value(n: Node, key: SortKey, pings?: Map<number, Probe[]>): string | nu
 }
 
 /** Sort a copy, preserving input order for ties and keeping missing data last in either direction. */
-export function sortNodes(nodes: Node[], key: SortKey, direction: SortDirection, pings?: Map<number, Probe[]>): Node[] {
+export function sortNodes(nodes: Node[], key: SortKey, direction: SortDirection, pings?: Map<string, Probe[]>): Node[] {
   const rows = nodes.map(node => {
     const v = value(node, key, pings)
     return { node, value: typeof v === 'number' && !Number.isFinite(v) ? null : v }

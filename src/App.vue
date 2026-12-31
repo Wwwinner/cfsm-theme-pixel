@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch, watchEffect } from 'vue'
-import { useRoute } from 'vue-router'
-import { config, loadConfig } from '@/api/config'
-import { loadMe, me } from '@/api/me'
-import { live, nodes, nodesClosed, startNodes } from '@/api/nodes'
+import { computed, onMounted, ref, watchEffect } from 'vue'
+import { challenge } from '@/api/client'
+import { config, loadConfig, rebuilding } from '@/api/config'
+import { me } from '@/api/me'
+import { live, nodesError, paused } from '@/api/nodes'
 import PixelIcon from '@/components/PixelIcon.vue'
 import PixelGuardian from '@/components/PixelGuardian.vue'
 import PixelBackdrop from '@/components/PixelBackdrop.vue'
@@ -11,81 +11,109 @@ import ThemeConfigTransfer from '@/components/ThemeConfigTransfer.vue'
 import { loadFonts } from '@/lib/fonts'
 import { dark, toggleTheme } from '@/lib/theme'
 
-const route = useRoute()
 const error = ref('')
 const showConfigTransfer = ref(false)
-const siteIconUrl = ref('/favicon.svg')
-const failedLogos = ref<string[]>([])
-const logoUrl = computed(() => [config.value.logoUrl.trim(), siteIconUrl.value, '/weathercock.png']
-  .find(url => url && !failedLogos.value.includes(url)))
-watch(() => config.value.logoUrl, () => { failedLogos.value = [] })
+const logoFailed = ref(false)
+const motion = ref(localStorage.getItem('pixel.motion'))
+const animated = computed(() => motion.value === null ? config.value.animatedBackground : motion.value === 'on')
+const customBackground = ref(false)
+const verification = ref<HTMLElement>()
 
-function logoError(event: Event) {
-  const source = (event.target as HTMLImageElement).getAttribute('src')
-  if (source) failedLogos.value = [...failedLogos.value, source]
+function toggleMotion() {
+  motion.value = animated.value ? 'off' : 'on'
+  localStorage.setItem('pixel.motion', motion.value)
 }
 
-async function boot() {
+async function boot(token?: string) {
+  if (rebuilding.value) return
   error.value = ''
   try {
-    const [, cfg] = await Promise.all([loadMe(), loadConfig()])
+    const cfg = await loadConfig(token)
+    nodesError.value = ''
     loadFonts(cfg.pixelFont)
   }
-  catch (e) {
-    error.value = (e as Error).message
-  }
+  catch (e) { error.value = (e as Error).message }
 }
 
-onMounted(() => {
-  // Hub serves its configured icon here and stamps the link with a content version.
-  siteIconUrl.value = document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.getAttribute('href') || '/favicon.svg'
-  startNodes()
-  void boot()
+type Turnstile = {
+  render(element: HTMLElement, options: { sitekey: string, callback: (token: string) => void }): string
+  remove(id: string): void
+}
+watchEffect(cleanup => {
+  const prompt = challenge.value
+  const element = verification.value
+  if (rebuilding.value || !prompt || !element) return
+  const host = window as Window & { turnstile?: Turnstile }
+  let widget: string | undefined
+  const render = () => {
+    widget = host.turnstile!.render(element, {
+      sitekey: prompt.key,
+      callback: token => {
+        if (challenge.value === prompt) void boot(token)
+      },
+    })
+  }
+  const script = document.createElement('script')
+  cleanup(() => {
+    script.onload = null
+    script.onerror = null
+    if (widget) host.turnstile?.remove(widget)
+  })
+  if (host.turnstile) return render()
+  script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+  script.onload = render
+  script.onerror = () => { error.value = '人机验证组件加载失败，请重新加载。' }
+  document.head.append(script)
 })
 
+onMounted(() => {
+  const detectBackground = () => {
+    customBackground.value = [null, '::after'].some(part => getComputedStyle(document.body, part).backgroundImage !== 'none')
+  }
+  detectBackground()
+  matchMedia('(max-width: 767px)').addEventListener('change', detectBackground)
+  void boot()
+})
 watchEffect(() => document.documentElement.classList.toggle('dark', dark.value))
-
-// The page was closed to anonymous visitors while open: ask again, which
-// redirects to the panel instead of leaving a list that no longer updates.
-watch(nodesClosed, (closed) => { if (closed) void loadMe().catch(() => {}) })
-
-const siteName = computed(() => me.value?.site_name || 'Monitor')
-const nodeName = computed(() => route.name === 'node' ? nodes.value?.find(n => n.id === Number(route.params.id))?.name : undefined)
-watchEffect(() => { document.title = [nodeName.value, siteName.value].filter(Boolean).join(' · ') })
 </script>
 
 <template>
-  <div v-if="!me" class="boot">
-    <template v-if="error">
-      <p role="alert">加载失败：{{ error }}</p>
-      <button class="btn" @click="boot">重试</button>
+  <div v-if="rebuilding || !me || challenge || error" class="boot">
+    <template v-if="!rebuilding && (error || challenge)">
+      <p role="alert">{{ error || '请完成人机验证。' }}</p>
+      <div v-if="challenge" ref="verification" />
+      <a class="btn" href="/admin#/admin">登录后台</a>
+      <button class="btn" @click="boot()">重试</button>
     </template>
     <p v-else class="display">LOADING<span class="caret">_</span></p>
   </div>
 
   <template v-else-if="me.public_page || me.authed">
-    <PixelBackdrop />
+    <PixelBackdrop v-if="!customBackground" :animated="animated" />
     <header class="top">
       <div class="wrap bar">
         <RouterLink to="/" class="brand">
           <img
-            v-if="logoUrl" :key="logoUrl" :src="logoUrl"
+            v-if="config.logoUrl && !logoFailed" :src="config.logoUrl"
             class="site-logo" width="32" height="32" alt=""
-            @error="logoError"
+            @error="logoFailed = true"
           >
           <PixelGuardian v-else :size="32" aria-hidden="true" />
-          <span>{{ siteName }}</span>
+          <span>{{ me.site_name || 'CF-Server-Monitor' }}</span>
         </RouterLink>
-        <span class="live" :title="live ? '实时推送中' : '轮询中'">
+        <span v-if="!paused" class="live" :title="live ? '实时推送中' : '轮询中'">
           <i class="dot" :class="{ on: live }" />
           <span class="display">{{ live ? 'LIVE' : 'POLL' }}</span>
         </span>
         <div class="grow" />
         <button v-if="me.authed" class="btn config-button" type="button" @click="showConfigTransfer = true">主题配置</button>
-        <a class="btn" href="/admin/">
+        <a class="btn" href="/admin#/admin">
           <PixelIcon name="key" :size="14" />
           <span>{{ me.authed ? '后台' : '登录' }}</span>
         </a>
+        <button v-if="!customBackground" class="btn icon" :title="animated ? '暂停背景动效' : '开启背景动效'" :aria-pressed="animated" @click="toggleMotion">
+          {{ animated ? 'Ⅱ' : '▶' }}
+        </button>
         <button class="btn icon" :title="dark ? '切换到亮色' : '切换到暗色'" @click="toggleTheme">
           <PixelIcon :name="dark ? 'sun' : 'moon'" :size="16" />
         </button>
@@ -95,12 +123,20 @@ watchEffect(() => { document.title = [nodeName.value, siteName.value].filter(Boo
     <ThemeConfigTransfer v-if="me.authed && showConfigTransfer" @close="showConfigTransfer = false" />
 
     <main class="wrap content">
-      <RouterView />
+      <p v-if="paused" class="box status">实时连接已暂停 <button class="btn" @click="paused = false">继续连接</button></p>
+      <p v-if="nodesError" class="box status" role="alert">{{ nodesError }} <a href="/admin#/admin">登录后台</a></p>
+      <RouterView :key="$route.path" />
+      <footer class="credits">
+        <a href="https://github.com/huilang-me/CF-Server-Monitor/" :title="me.version">Powered by CF-Server-Monitor {{ me.version }}</a>
+        · <a href="https://github.com/Gongsc/Theme-Pixel">Theme-Pixel (MIT)</a> © Gongsc
+      </footer>
     </main>
   </template>
 </template>
 
 <style scoped>
+.credits { width: fit-content; margin: 28px auto 0; background: var(--bg); padding: 4px 8px; text-align: center; }
+.status { padding: 12px; }
 .boot {
   display: grid;
   place-items: center;

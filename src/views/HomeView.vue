@@ -4,14 +4,14 @@ import { ref } from 'vue'
 // Module-level so the tab, search and layout survive a visit to a node page.
 const group = ref<string | null>(null)
 const query = ref('')
-const layout = ref<'grid' | 'list' | null>(null)
+const layout = ref(localStorage.getItem('pixel.layout'))
 </script>
 
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import { config, showNodePrice } from '@/api/config'
-import { nodes, nodesError } from '@/api/nodes'
-import { pickProbes, pings, usePings, type Probe } from '@/api/ping'
+import { nodes, nodesError, pings, watchServers } from '@/api/nodes'
+import { pickProbes, type Probe } from '@/api/ping'
 import GroupTabs from '@/components/GroupTabs.vue'
 import NodeCard from '@/components/NodeCard.vue'
 import NodeTable from '@/components/NodeTable.vue'
@@ -45,19 +45,19 @@ const shown = computed(() => {
 
 const view = computed(() => layout.value ?? config.value.cardLayout)
 
-usePings()
+watch(layout, value => localStorage.setItem('pixel.layout', value!))
+watchServers(() => undefined)
 /** Each node's routes as the settings select them; undefined while latency is off. */
 const shownPings = computed(() => {
   if (!config.value.showPing) return undefined
   const { pingNames, pingProbes } = config.value
-  return new Map<number, Probe[]>([...pings.value].map(([id, probes]) => [id, pickProbes(probes, pingNames, pingProbes)]))
+  return new Map<string, Probe[]>([...pings.value].map(([id, probes]) => [id, pickProbes(probes, pingNames, pingProbes)]))
 })
 </script>
 
 <template>
   <div class="home">
     <Notice v-if="config.notice.trim()" :text="config.notice.trim()" />
-    <p v-if="nodesError" class="err" role="alert">{{ nodesError }}</p>
 
     <template v-if="nodes">
       <Summary v-if="config.showSummary" :nodes="inGroup" :group="group" />
@@ -85,7 +85,7 @@ const shownPings = computed(() => {
       <NodeTable v-else :nodes="shown" :pings="shownPings" />
     </template>
 
-    <div v-else class="grid">
+    <div v-else-if="!nodesError" class="grid">
       <div v-for="i in 4" :key="i" class="box skeleton ghost" />
     </div>
   </div>

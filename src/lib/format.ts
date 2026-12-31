@@ -110,8 +110,8 @@ export function trafficUsed(n: { traffic_mode: string, month_rx: number, month_t
   if (n.month_used !== undefined) return n.month_used
   switch (n.traffic_mode) {
     case 'max': return Math.max(n.month_rx, n.month_tx)
-    case 'rx': case 'in': return n.month_rx
-    case 'tx': case 'out': return n.month_tx
+    case 'dl': case 'rx': case 'in': return n.month_rx
+    case 'ul': case 'tx': case 'out': return n.month_tx
     default: return n.month_rx + n.month_tx
   }
 }

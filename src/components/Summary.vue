@@ -39,8 +39,9 @@ const speed = computed(() => props.nodes.reduce((t, n) => {
   if (n.online && n.metrics) { t.rx += n.metrics.net_rx; t.tx += n.metrics.net_tx }
   return t
 }, { rx: 0, tx: 0 }))
-const month = computed(() => props.nodes.reduce((t, n) => ({ rx: t.rx + n.month_rx, tx: t.tx + n.month_tx }), { rx: 0, tx: 0 }))
-const total = computed(() => props.nodes.reduce((t, n) => ({ rx: t.rx + n.total_rx, tx: t.tx + n.total_tx }), { rx: 0, tx: 0 }))
+const traffic = computed(() => props.nodes.filter(n => n.showTraffic))
+const month = computed(() => traffic.value.reduce((t, n) => ({ rx: t.rx + n.month_rx, tx: t.tx + n.month_tx }), { rx: 0, tx: 0 }))
+const total = computed(() => traffic.value.reduce((t, n) => ({ rx: t.rx + n.total_rx, tx: t.tx + n.total_tx }), { rx: 0, tx: 0 }))
 
 const history = computed(() => speedHistory.value.get(props.group) ?? [])
 // Samples are evenly spaced pushes; their order is all the axis needs.
@@ -86,7 +87,7 @@ const top = computed(() => axisTop(Math.max(0, ...history.value.map(p => Math.ma
         />
         <div v-else class="spark wait" />
       </div>
-      <div class="tile">
+      <div v-if="traffic.length" class="tile">
         <span class="label muted">本月流量</span>
         <span class="speed num">
           <span><PixelIcon name="down" :size="12" class="rx" />{{ bytes(month.rx) }}</span>

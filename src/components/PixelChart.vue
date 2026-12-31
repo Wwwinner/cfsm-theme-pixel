@@ -7,6 +7,8 @@ export type Series = {
   /** A CSS custom property, e.g. '--green', resolved at draw time so it follows the palette. */
   color: string
   values: (number | null)[]
+  timeouts?: boolean[]
+  sampled?: boolean[]
   /** Drawn faint and behind the rest: a peak beside the mean it tops. */
   dim?: boolean
 }
@@ -165,14 +167,14 @@ const xLabels = computed(() => (props.ticks ?? []).map(t => ({ left: ((t - from.
       @pointermove="onMove" @pointerleave="hover = null"
     >
       <canvas ref="canvas" />
-      <template v-if="hover !== null">
+      <template v-if="hover !== null && hover < times.length">
         <i class="cursor" :style="{ left: `${hoverX}%` }" />
         <div class="tip box" :class="{ flip: hoverX > 60 }" :style="{ left: `${hoverX}%` }">
           <div v-if="xFormat" class="muted">{{ xFormat(times[hover]!) }}</div>
-          <div v-for="s in series" :key="s.name" class="row">
+          <div v-for="s in series.filter(item => item.sampled?.[hover!] !== false)" :key="s.name" class="row">
             <i :style="{ background: `var(${s.color})`, opacity: s.dim ? 0.4 : 1 }" />
             <span>{{ s.name }}</span>
-            <b class="num">{{ s.values[hover] == null ? '—' : format(s.values[hover]!) }}</b>
+            <b class="num">{{ s.timeouts?.[hover] ? '超时' : s.values[hover] == null ? '—' : format(s.values[hover]!) }}</b>
           </div>
         </div>
       </template>

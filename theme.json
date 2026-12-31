@@ -120,15 +120,15 @@
       "type": "boolean",
       "label": "显示延迟",
       "default": true,
-      "help": "在节点卡片与列表中显示探测线路的最新延迟和丢包；每分钟为每个在线节点请求一次近 1 小时的延迟记录"
+      "help": "显示实时延迟和丢包，按站点窗口绘制最多 24 个样本"
     },
     {
       "key": "pingProbes",
       "type": "number",
       "label": "卡片延迟线路数",
-      "default": 3,
+      "default": 8,
       "min": 1,
-      "max": 6,
+      "max": 8,
       "help": "每张节点卡片最多显示的探测线路数量；填写了「显示的延迟线路」时不生效"
     },
     {
@@ -147,8 +147,10 @@
       "type": "select",
       "label": "默认时间范围",
       "default": "1",
-      "help": "超过 Hub 保留天数时，使用可用的最长范围",
+      "help": "访客最长可查看 24 小时",
       "options": [
+        { "value": "0.167", "label": "10 分钟" },
+        { "value": "0.5", "label": "30 分钟" },
         {
           "value": "1",
           "label": "1 小时"
@@ -157,22 +159,14 @@
           "value": "6",
           "label": "6 小时"
         },
+        { "value": "12", "label": "12 小时" },
         {
           "value": "24",
           "label": "24 小时"
         },
-        {
-          "value": "168",
-          "label": "7 天"
-        },
-        {
-          "value": "720",
-          "label": "30 天"
-        },
-        {
-          "value": "2160",
-          "label": "90 天"
-        }
+        { "value": "48", "label": "2 天" },
+        { "value": "96", "label": "4 天" },
+        { "value": "168", "label": "7 天" }
       ]
     }
   ]

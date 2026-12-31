@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { latencyColor, type Probe } from '@/api/ping'
+import { displayReading, latencyColor, type Probe } from '@/api/ping'
 import type { Node } from '@/api/types'
 import { ago, bytes, expiresIn, percent, rate, trafficUsed, uptime } from '@/lib/format'
 import { sortNodes, type SortDirection, type SortKey } from '@/lib/table-sort'
 import PixelBar from './PixelBar.vue'
 import NodeTags from './NodeTags.vue'
 
-const props = defineProps<{ nodes: Node[], pings?: Map<number, Probe[]> }>()
+const props = defineProps<{ nodes: Node[], pings?: Map<string, Probe[]> }>()
 const router = useRouter()
 const sortKey = ref<SortKey | null>(null)
 const direction = ref<SortDirection>('ascending')
@@ -53,10 +53,10 @@ const live = (n: Node) => (n.online ? n.metrics : null)
         </tr>
       </thead>
       <tbody>
-        <tr v-for="n in sortedNodes" :key="n.id" :class="{ off: !n.online }" @click="router.push(`/node/${n.id}`)">
+        <tr v-for="n in sortedNodes" :key="n.id" :class="{ off: !n.online }" @click="router.push(`/server/${n.id}`)">
           <td class="name">
             <i class="dot" :class="{ on: n.online }" />
-            <RouterLink :to="`/node/${n.id}`" @click.stop>{{ n.name }}</RouterLink>
+            <RouterLink :to="`/server/${n.id}`" @click.stop>{{ n.name }}</RouterLink>
             <span v-if="n.country" class="badge display">{{ n.country }}</span>
             <span v-if="(expiresIn(n) ?? Infinity) < 0" class="badge dead">已过期</span>
             <NodeTags :node="n" class="table-tags" />
@@ -70,12 +70,12 @@ const live = (n: Node) => (n.online ? n.metrics : null)
           <td v-if="pings && live(n)" class="lat num">
             <span
               v-for="p in pings.get(n.id) ?? []" :key="p.id"
-              :title="`${p.name} · 丢包 ${Math.round(p.loss)}%`" :style="{ color: latencyColor(p.latest) }"
-            >{{ p.latest === null ? '×' : Math.round(p.latest) }}</span>
+              :title="p.name" :style="{ color: p.latest === undefined ? undefined : latencyColor(p.latest) }"
+            >{{ displayReading(p.latest, 'ms') }}<small v-if="p.loss !== undefined"> 丢包 {{ displayReading(p.loss, '%') }}</small></span>
             <span v-if="!pings.get(n.id)?.length" class="muted">—</span>
           </td>
           <td v-else-if="!live(n)" :colspan="pings ? 5 : 4" class="gone">OFFLINE · {{ ago(n) }}</td>
-          <td class="num">{{ bytes(trafficUsed(n)) }}<span v-if="n.traffic_limit > 0" class="muted"> / {{ bytes(n.traffic_limit) }}</span></td>
+          <td class="num">{{ n.showTraffic ? bytes(trafficUsed(n)) : '—' }}<span v-if="n.traffic_limit > 0" class="muted"> / {{ bytes(n.traffic_limit) }}</span></td>
           <td class="num">{{ live(n) ? uptime(live(n)!.uptime) : '—' }}</td>
         </tr>
       </tbody>
