@@ -1,0 +1,62 @@
+name: Build dist
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-dist
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Build theme
+        env:
+          API_BASE: ${{ secrets.API_BASE }}
+          TITLE: ${{ secrets.TITLE }}
+          BACKGROUND_IMAGE: ${{ secrets.BACKGROUND_IMAGE }}
+          CSP_API: ${{ secrets.CSP_API }}
+          CSP_STATIC: ${{ secrets.CSP_STATIC }}
+        run: npm run build
+      - name: Append to dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          subject=$(git log -1 --pretty=%s)
+          publish="$RUNNER_TEMP/pixel-dist"
+          checkout=(--detach "$publish" FETCH_HEAD)
+          if ! git fetch origin dist; then
+            # A failed fetch may be a network or permission error.
+            remote=$(git ls-remote --heads origin refs/heads/dist)
+            if [[ -n "$remote" ]]; then
+              echo "Unable to fetch the existing dist branch" >&2
+              exit 1
+            fi
+            checkout=(--orphan -b dist "$publish")
+          fi
+
+          git worktree add "${checkout[@]}"
+          git -C "$publish" rm -rq --ignore-unmatch -- .
+          cp -R dist/index.html dist/assets LICENSE "$publish/"
+          git -C "$publish" add -- index.html assets LICENSE
+          if git -C "$publish" diff --cached --quiet; then
+            echo "No changes to publish"
+            exit 0
+          fi
+
+          git -C "$publish" -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit --cleanup=verbatim -m "$subject"
+          git push origin "$(git -C "$publish" rev-parse HEAD):refs/heads/dist"
